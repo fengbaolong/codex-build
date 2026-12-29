@@ -41,7 +41,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/src/codex-rs"
           status=0
-          { date; time bash "$RUNNER_TEMP/in/compile.sh" "$JOB" "$COMMIT"; date; } >> "$RUNNER_TEMP/out/log.txt" 2>&1 || status=$?
+          { date; time bash "$RUNNER_TEMP/in/compile.sh" "$JOB" "$COMMIT"; } >> "$RUNNER_TEMP/out/log.txt" 2>&1 || status=$?
           { df -h /; du -sh target; } >> "$RUNNER_TEMP/out/log.txt" 2>&1 || true
           if [ "$status" = 0 ] && [ "$JOB" = release ]; then
             mv target/release/codex "$RUNNER_TEMP/out/codex"
