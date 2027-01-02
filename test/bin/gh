@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// The part of GitHub that watch.sh talks to, kept in $WORLD. $CRASH_BEFORE / $CRASH_AFTER name an action
+// ("dispatch", "rerun", "issue", "comment", "state") around which this call dies, as an interrupted run would.
+const fs = require("fs");
+const { spawnSync } = require("child_process");
+const args = process.argv.slice(2);
+const world = JSON.parse(fs.readFileSync(process.env.WORLD));
+const option = (name) => args.flatMap((a, i) => (args[i - 1] === name ? [a] : []));
+const fields = Object.fromEntries(option("-f").map((f) => [f.slice(0, f.indexOf("=")), f.slice(f.indexOf("=") + 1)]));
+const bot = { login: "github-actions[bot]" };
+function act(name, change) {
+  if (process.env.CRASH_BEFORE === name) process.exit(9);
+  const result = change();
+  world.actions.push(name);
+  fs.writeFileSync(process.env.WORLD, JSON.stringify(world));
+  if (process.env.CRASH_AFTER === name) process.exit(9);
+  return result;
+}
+function answer(value) {
+  const jq = option("--jq")[0];
+  const out = jq ? spawnSync("jq", ["-r", jq], { input: JSON.stringify(value), encoding: "utf8" }) : { stdout: JSON.stringify(value), status: 0 };
+  process.stdout.write(out.stdout);
+  process.stderr.write(out.stderr || "");
+  process.exit(out.status);
+}
+if (args[0] === "workflow") {
+  act("dispatch", () => world.runs.unshift({ id: 100 + world.runs.length, display_title: fields.title, inputs: fields,
+    status: "queued", conclusion: null, run_attempt: 1, attempts: [] }));
+} else if (args[0] === "run" && args[1] === "rerun") {
+  if (!args.includes("--failed")) process.exit(3); // would repeat the finished job as well
+  act("rerun", () => {
+    const run = world.runs.find((r) => String(r.id) === args[2]);
+    Object.assign(run, { status: "queued", conclusion: null, run_attempt: run.run_attempt + 1 });
+  });
+} else if (args[0] === "api") {
+  const path = args.find((a) => a.startsWith("repos/")).replace("repos/me/codex-build/", "");
+  let m;
+  if (path.startsWith("actions/workflows/build.yml/runs") && process.env.LIST_DOWN && world.runs.length) { console.log('{"message":"down"}'); process.exit(1); }
+  if (path.startsWith("actions/workflows/build.yml/runs")) answer({ workflow_runs: world.runs });
+  if ((m = path.match(/^actions\/runs\/(\d+)$/))) answer(world.runs.find((r) => String(r.id) === m[1]));
+  if ((m = path.match(/^actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/))) {
+    if (world.jobsDown) process.exit(1);
+    answer({ jobs: world.runs.find((r) => String(r.id) === m[1]).attempts[m[2] - 1] });
+  }
+  if (path.startsWith("issues?")) answer(world.issues);
+  if (path === "issues") {
+    const issue = { number: world.issues.length + 1, state: "open", user: bot, comments: [], ...fields };
+    act("issue", () => world.issues.unshift(issue));
+    answer(issue);
+  }
+  m = path.match(/^issues\/(\d+)(\/comments)?/);
+  const issue = world.issues.find((i) => String(i.number) === m[1]);
+  if (!m[2]) { act("state", () => Object.assign(issue, fields)); answer(issue); }
+  if (!fields.body) answer(issue.comments);
+  act("comment", () => issue.comments.push({ user: bot, body: fields.body }));
+  answer({});
+} else process.exit(2);

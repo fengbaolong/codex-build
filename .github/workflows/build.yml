@@ -1,12 +1,15 @@
 name: build
-run-name: ${{ inputs.id }}
-# Manual only: nothing a fork or a pull request does can reach the secrets.
+run-name: ${{ inputs.title }}
+# Started by watch.yml or by hand: nothing a fork or a pull request does can reach the secrets.
+# Everything a step prints is public, and so is the text of the steps themselves. The real work is a script of the
+# patch repository; its output goes to log.txt, which is encrypted before upload.
 on:
   workflow_dispatch:
     inputs:
-      id: { description: Build id, required: true, type: string }
-      ref: { description: openai/codex tag, required: true, type: string }
-      commit: { description: Expected commit of the tag, required: true, type: string }
+      title: { description: Build title, required: true, type: string }
+      version: { description: Codex version, required: true, type: string }
+      source: { description: openai/codex commit of that version, required: true, type: string }
+      patch: { description: codex-patch commit, required: true, type: string }
 permissions: {}
 jobs:
   build:
@@ -19,53 +22,32 @@ jobs:
         job: [test, release]
     env:
       JOB: ${{ matrix.job }}
-      REF: ${{ inputs.ref }}
-      COMMIT: ${{ inputs.commit }}
+      VERSION: ${{ inputs.version }}
+      SOURCE: ${{ inputs.source }}
+      PATCH: ${{ inputs.patch }}
     steps:
-      - name: Prepare
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the patch
         env:
-          PAYLOAD: ${{ secrets.PAYLOAD }}
+          PATCH_KEY: ${{ secrets.PATCH_KEY }} # only this step sees the key
         run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$RUNNER_TEMP/in" "$RUNNER_TEMP/out"
-          printf '%s' "$PAYLOAD" | base64 -D | tar -xzf - -C "$RUNNER_TEMP/in"
-          git clone --quiet --depth 1 --branch "$REF" https://github.com/openai/codex.git "$RUNNER_TEMP/src"
-          [ "$(git -C "$RUNNER_TEMP/src" rev-parse HEAD)" = "$COMMIT" ]
-          { echo "$COMMIT"; cd "$RUNNER_TEMP/in"; shasum -a 256 auth-home.patch compile.sh; } > "$RUNNER_TEMP/out/inputs.txt"
-          git -C "$RUNNER_TEMP/src" apply "$RUNNER_TEMP/in/auth-home.patch" > "$RUNNER_TEMP/out/log.txt" 2>&1
-          df -h / | tail -1
-      - name: Compile
+          mkdir -m 700 "$RUNNER_TEMP/out"
+          ./fetch-patch.sh "$PATCH" "$RUNNER_TEMP/patch"
+      - name: Build
         timeout-minutes: 335
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/src/codex-rs"
-          status=0
-          { date; time bash "$RUNNER_TEMP/in/compile.sh" "$JOB" "$COMMIT"; } >> "$RUNNER_TEMP/out/log.txt" 2>&1 || status=$?
-          { df -h /; du -sh target; } >> "$RUNNER_TEMP/out/log.txt" 2>&1 || true
-          if [ "$status" = 0 ] && [ "$JOB" = release ]; then
-            mv target/release/codex "$RUNNER_TEMP/out/codex"
-            (cd "$RUNNER_TEMP/out" && shasum -a 256 codex > codex.sha256)
-          fi
-          exit "$status"
+        run: '"$RUNNER_TEMP/patch/ci.sh" "$JOB" "$VERSION" "$SOURCE" "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/log.txt" 2>&1'
       - name: Encrypt
         if: always()
-        env:
-          BUILD_KEY: ${{ secrets.BUILD_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          rm -rf "$RUNNER_TEMP/src/codex-rs/target"
-          printf '%s\n' "$BUILD_KEY" > "$RUNNER_TEMP/key"
-          tar -C "$RUNNER_TEMP/out" -czf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -salt -pass "file:$RUNNER_TEMP/key" -out "$RUNNER_TEMP/result.enc"
-          rm "$RUNNER_TEMP/key"
-          ls -l "$RUNNER_TEMP/result.enc"
+        run: ./seal.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/result.tar"
       - name: Upload
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.job }}
-          path: ${{ runner.temp }}/result.enc
-          retention-days: 1
+          path: ${{ runner.temp }}/result.tar
+          retention-days: 30
           compression-level: 0
+          overwrite: true # a rerun replaces the result of the failed attempt
           if-no-files-found: error
