@@ -1,7 +1,0 @@
-#!/usr/bin/env node
-// npm view <spec> version, answered from $WORLD.
-const world = JSON.parse(require("fs").readFileSync(process.env.WORLD));
-const spec = process.argv[3];
-if (spec === "@openai/codex@latest") console.log(world.latest);
-else if (!world.unpublished && !world.npmDown && spec.endsWith("-darwin-arm64")) console.log(spec.slice("@openai/codex@".length));
-else { console.error(world.npmDown ? "npm error code E503" : "npm error code E404"); process.exit(1); }

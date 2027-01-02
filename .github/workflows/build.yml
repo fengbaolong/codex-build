@@ -1,15 +1,12 @@
 name: build
-run-name: ${{ inputs.title }}
-# Started by watch.yml or by hand: nothing a fork or a pull request does can reach the secrets.
-# Everything a step prints is public, and so is the text of the steps themselves. The real work is a script of the
-# patch repository; its output goes to log.txt, which is encrypted before upload.
+run-name: ${{ inputs.id }}
+# Started for one build request of a private repository. Nothing a fork or a pull request does can reach the secrets.
+# The log and the text of the steps are public, so they show the request's id only. The real work is a script of the
+# private repository; its output is encrypted before upload, and the run is deleted once the result is collected.
 on:
   workflow_dispatch:
     inputs:
-      title: { description: Build title, required: true, type: string }
-      version: { description: Codex version, required: true, type: string }
-      source: { description: openai/codex commit of that version, required: true, type: string }
-      patch: { description: codex-patch commit, required: true, type: string }
+      id: { description: Build request, required: true, type: string }
 permissions: {}
 jobs:
   build:
@@ -22,22 +19,20 @@ jobs:
         job: [test, release]
     env:
       JOB: ${{ matrix.job }}
-      VERSION: ${{ inputs.version }}
-      SOURCE: ${{ inputs.source }}
-      PATCH: ${{ inputs.patch }}
+      ID: ${{ inputs.id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch the patch
+      - name: Fetch
         env:
           PATCH_KEY: ${{ secrets.PATCH_KEY }} # only this step sees the key
         run: |
           mkdir -m 700 "$RUNNER_TEMP/out"
-          ./fetch-patch.sh "$PATCH" "$RUNNER_TEMP/patch"
+          ./fetch.sh "$ID" "$RUNNER_TEMP/in"
       - name: Build
         timeout-minutes: 335
-        run: '"$RUNNER_TEMP/patch/ci.sh" "$JOB" "$VERSION" "$SOURCE" "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/log.txt" 2>&1'
+        run: '"$RUNNER_TEMP/in/ci.sh" "$JOB" "$RUNNER_TEMP/request.json" "$RUNNER_TEMP/work" "$RUNNER_TEMP/out" > "$RUNNER_TEMP/out/log.txt" 2>&1'
       - name: Encrypt
         if: always()
         run: ./seal.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/result.tar"
@@ -47,7 +42,7 @@ jobs:
         with:
           name: ${{ matrix.job }}
           path: ${{ runner.temp }}/result.tar
-          retention-days: 30
+          retention-days: 7
           compression-level: 0
           overwrite: true # a rerun replaces the result of the failed attempt
           if-no-files-found: error
