@@ -3,7 +3,7 @@ run-name: watch
 # Only the schedule and the owner start this: nothing a fork or a pull request does can reach the secrets.
 on:
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "13,43 * * * *"
   workflow_dispatch:
     inputs:
       rebuild: { description: Build the newest version again even if nothing changed, type: boolean, default: false }
